@@ -1,111 +1,81 @@
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from telethon import TelegramClient
-from telethon.errors import FloodWaitError, FloodPremiumWaitError, SlowModeWaitError
+from telethon.errors import (
+    FloodWaitError,
+    FloodPremiumWaitError,
+    SlowModeWaitError,
+)
 
-from config import API_ID, API_HASH, OUTPUT_DIR, SESSION_NAME
+from config import Config
 
 logger = logging.getLogger(__name__)
 
+RATE_LIMIT_ERRORS = (FloodWaitError, FloodPremiumWaitError, SlowModeWaitError)
+
+
+# ---------------------------------------------------------------------------
+# Data helpers
+# ---------------------------------------------------------------------------
 
 def channel_to_slug(channel: str) -> str:
-    """Convert channel identifier to safe filename slug."""
     return "".join(c for c in channel if c.isalnum() or c in "_-")[:50]
 
 
-async def _message_to_dict(msg) -> dict[str, Any]:
-    sender = await msg.get_sender()
-    username = getattr(sender, "username", None) if sender else None
+@dataclass
+class MessageRecord:
+    id: int
+    date: str | None
+    text: str
+    sender_id: int | None
+    sender_username: str | None
+    reply_to_msg_id: int | None
+    has_media: bool
+    views: int | None
+    forwards: int | None
 
-    return {
-        "id": msg.id,
-        "date": msg.date.isoformat() if msg.date else None,
-        "text": msg.text or "",
-        "sender_id": msg.sender_id,
-        "sender_username": username,
-        "reply_to_msg_id": msg.reply_to.reply_to_msg_id if msg.reply_to else None,
-        "media": bool(msg.media),
-        "views": getattr(msg, "views", None),
-        "forwards": getattr(msg, "forwards", None),
-    }
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "date": self.date,
+            "text": self.text,
+            "sender_id": self.sender_id,
+            "sender_username": self.sender_username,
+            "reply_to_msg_id": self.reply_to_msg_id,
+            "has_media": self.has_media,
+            "views": self.views,
+            "forwards": self.forwards,
+        }
 
-async def _with_flood_retry(coro_factory, max_retries: int = 10):
-    "retry on Floodwait/ FloodPremiumwait / SlowModeWait"
-    retries = 0
-    while True:
-        try:
-            return await coro_factory()
-        except (FloodWaitError, FloodPremiumWaitError, SlowModeWaitError) as e:
-            wait_seconds = getattr(e, "seconds", 60)
-            retries += 1
-            if retries > max_retries:
-                logger.error(f"Max retries ({max_retries}) exceeded. Giving up")
-                raise
-            logger.warning(
-                f"Rate limited: waiting {wait_seconds}s before retry"
-                f"(attempt {retries}/{max_retries})"
-            )
-            await asyncio.sleep(wait_seconds)
-        
-async def scrape_channel(
-    channel: str,
-    *,
-    limit: Optional[int] = None,
-    min_id: int = 0,
-    wait_time: float = 5.0,
-    output_path: Optional[Path] = None,
-    progress_callback: Optional[Callable[[int], None]] = None,
-    save: bool = True,
-) -> tuple[list[dict], Path]:
-    """
-    Scrape messages from a Telegram channel.
-    """
-    client = TelegramClient(
-        SESSION_NAME,
-        int(API_ID) if API_ID else 0,
-        API_HASH,
-        flood_sleep_threshold=300.0,
-    )
+    @classmethod
+    async def from_telethon(cls, msg) -> MessageRecord:
+        sender = await msg.get_sender()
+        return cls(
+            id=msg.id,
+            date=msg.date.isoformat() if msg.date else None,
+            text=msg.text or "",
+            sender_id=msg.sender_id,
+            sender_username=getattr(sender, "username", None) if sender else None,
+            reply_to_msg_id=msg.reply_to.reply_to_msg_id if msg.reply_to else None,
+            has_media=bool(msg.media),
+            views=getattr(msg, "views", None),
+            forwards=getattr(msg, "forwards", None),
+        )
 
-    messages: list[dict] = []
-    count = 0
 
-    async def _iterate():
-        nonlocal messages, count
-        async with client:
-            async for msg in client.iter_messages(
-                channel,
-                limit=limit,
-                min_id=min_id,
-                wait_time=wait_time,
-            ):
-                messages.append(await _message_to_dict(msg))
-                count += 1
-                if progress_callback and count % 100 == 0:
-                    progress_callback(count)
-
-    await _with_flood_retry(_iterate)
-
-    if progress_callback and count % 100 != 0:
-        progress_callback(count)
-
-    slug = channel_to_slug(channel)
-    out_path = output_path or (OUTPUT_DIR / f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
-
-    if save:
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(messages, f, ensure_ascii=False, indent=2)
-        logger.info(f"Saved {len(messages)} messages to {out_path}")
-    return messages, out_path
-
+# ---------------------------------------------------------------------------
+# Persistence
+# ---------------------------------------------------------------------------
 
 def load_messages(path: Path) -> list[dict]:
-    """Load messages from JSON file."""
     if not path.exists():
         return []
     with open(path, encoding="utf-8") as f:
@@ -113,29 +83,115 @@ def load_messages(path: Path) -> list[dict]:
 
 
 def save_messages(messages: list[dict], path: Path) -> None:
-    """Save messages to JSON file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(messages, f, ensure_ascii=False, indent=2)
+    tmp.replace(path)
 
 
-def deduplicate_messages(messages: list[dict]) -> list[dict]:
-    """Deduplicate by message id, keeping newer (higher id) on conflict."""
-    by_id: dict[int, dict] = {}
+def deduplicate(messages: list[dict]) -> list[dict]:
+    seen: dict[int, dict] = {}
     for m in messages:
-        mid = m.get("id")
-        if mid is not None:
-            mid = int(mid) if isinstance(mid, str) else mid
-            if mid not in by_id or (by_id[mid].get("date") or "") < (m.get("date") or ""):
-                by_id[mid] = m
-    return sorted(by_id.values(), key=lambda x: int(x["id"]) if isinstance(x.get("id"), str) else (x.get("id") or 0))
+        mid = int(m["id"]) if isinstance(m.get("id"), str) else m.get("id")
+        if mid is None:
+            continue
+        existing = seen.get(mid)
+        if not existing or (existing.get("date") or "") < (m.get("date") or ""):
+            seen[mid] = m
+    return sorted(seen.values(), key=lambda x: x.get("id", 0))
 
 
-def get_max_message_id(messages: list[dict]) -> int:
-    """Get the highest message id from a list."""
+def max_message_id(messages: list[dict]) -> int:
     if not messages:
         return 0
-    ids = [m.get("id") for m in messages if m.get("id") is not None]
-    if not ids:
-        return 0
-    return max(int(i) if isinstance(i, str) else i for i in ids)
+    ids = [int(m["id"]) if isinstance(m.get("id"), str) else m["id"]
+           for m in messages if m.get("id") is not None]
+    return max(ids) if ids else 0
+
+
+# ---------------------------------------------------------------------------
+# Scraper
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ScrapeResult:
+    messages: list[dict] = field(default_factory=list)
+    count: int = 0
+    output_path: Path | None = None
+
+
+class ChannelScraper:
+    def __init__(self, config: Config):
+        self._config = config
+
+    def _make_client(self) -> TelegramClient:
+        return TelegramClient(
+            self._config.session_name,
+            self._config.api_id,
+            self._config.api_hash,
+            flood_sleep_threshold=self._config.flood_sleep_threshold,
+        )
+
+    async def scrape(
+        self,
+        channel: str,
+        *,
+        limit: int | None = None,
+        min_id: int = 0,
+        wait_time: float | None = None,
+        progress: Callable[[int], None] | None = None,
+    ) -> list[dict]:
+        wt = wait_time if wait_time is not None else self._config.wait_time
+        client = self._make_client()
+        messages: list[dict] = []
+        count = 0
+        interval = self._config.progress_every
+
+        async def _run():
+            nonlocal messages, count
+            async with client:
+                async for msg in client.iter_messages(
+                    channel, limit=limit, min_id=min_id, wait_time=wt,
+                ):
+                    record = await MessageRecord.from_telethon(msg)
+                    messages.append(record.to_dict())
+                    count += 1
+                    if progress and count % interval == 0:
+                        progress(count)
+
+        await self._with_retry(_run)
+
+        if progress and count % interval != 0:
+            progress(count)
+
+        return messages
+
+    async def scrape_and_save(
+        self,
+        channel: str,
+        output_path: Path,
+        **kwargs,
+    ) -> ScrapeResult:
+        messages = await self.scrape(channel, **kwargs)
+        save_messages(messages, output_path)
+        logger.info("Saved %d messages to %s", len(messages), output_path)
+        return ScrapeResult(messages=messages, count=len(messages), output_path=output_path)
+
+    async def _with_retry(self, coro_factory: Callable) -> Any:
+        retries = 0
+        max_retries = self._config.max_flood_retries
+        while True:
+            try:
+                return await coro_factory()
+            except RATE_LIMIT_ERRORS as exc:
+                wait = getattr(exc, "seconds", 60)
+                retries += 1
+                if retries > max_retries:
+                    logger.error("Max retries (%d) exceeded", max_retries)
+                    raise
+                logger.warning(
+                    "Rate limited: sleeping %ds (attempt %d/%d)",
+                    wait, retries, max_retries,
+                )
+                await asyncio.sleep(wait)

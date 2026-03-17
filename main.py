@@ -1,153 +1,138 @@
-"""
-Telegram channel scraper CLI.
-"""
+"""Telegram channel scraper CLI."""
+from __future__ import annotations
+
 import argparse
 import asyncio
+import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
 
-from config import API_ID, API_HASH, DEFAULT_CHANNEL, OUTPUT_DIR
-from scraper import (
-    channel_to_slug,
-    deduplicate_messages,
-    get_max_message_id,
-    load_messages,
-    save_messages,
-    scrape_channel,
-)
-
-
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Scrape messages from a Telegram channel.",
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description="Scrape Telegram channel messages to JSON.",
+        epilog=(
+            "Examples:\n"
+            "  python main.py @channel\n"
+            "  python main.py @channel -l 500\n"
+            "  python main.py @channel -u\n"
+            "  python main.py @channel -o data.json\n"
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  python main.py @channel              # Scrape all messages (full history)
-  python main.py @channel --limit 500  # Scrape last 500 messages
-  python main.py @channel --update     # Fetch only new messages since last run
-  python main.py @channel -o data.json # Save to specific file
-        """,
     )
-    parser.add_argument(
-        "channel",
-        nargs="?",
-        default=None,
-        help="Channel username (e.g. @channelname) or t.me link",
-    )
-    parser.add_argument(
-        "-l",
-        "--limit",
-        type=int,
-        default=None,
-        metavar="N",
-        help="Max number of messages to fetch (default: all)",
-    )
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        default=None,
-        metavar="FILE",
-        help="Output file path (default: output/{channel}.json or output/{channel}_{timestamp}.json)",
-    )
-    parser.add_argument(
-        "-u",
-        "--update",
-        action="store_true",
-        help="Incremental: fetch only new messages since last run, merge with existing",
-    )
-    parser.add_argument(
-        "-q",
-        "--quiet",
-        action="store_true",
-        help="Minimal output",
-    )
-    return parser.parse_args()
+    p.add_argument("channel", nargs="?", help="@username or t.me link")
+    p.add_argument("-l", "--limit", type=int, default=None, metavar="N", help="Max messages (default: all)")
+    p.add_argument("-o", "--output", type=Path, default=None, metavar="FILE", help="Output path")
+    p.add_argument("-u", "--update", action="store_true", help="Incremental update (fetch new only)")
+    p.add_argument("-q", "--quiet", action="store_true", help="Suppress progress output")
+    p.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+    return p.parse_args()
 
 
-def progress_callback(count: int, quiet: bool):
-    if not quiet:
-        print(f"\r  Scraped {count} messages...", end="", flush=True)
+def setup_logging(verbose: bool = False) -> None:
+    level = logging.DEBUG if verbose else logging.WARNING
+    logging.basicConfig(
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        level=level,
+    )
 
 
-async def main():
-    args = parse_args()
-
-    channel = (args.channel or DEFAULT_CHANNEL or "").strip()
+def resolve_channel(args: argparse.Namespace, default: str) -> str:
+    channel = (args.channel or default or "").strip()
     if not channel:
         channel = input("Enter channel (e.g. @channelname): ").strip()
     if not channel:
-        print("Error: No channel provided.", file=sys.stderr)
+        print("Error: no channel provided.", file=sys.stderr)
         sys.exit(1)
+    return channel
 
-    if not API_ID or not API_HASH:
-        print("Error: Missing TELEGRAM_API_ID or TELEGRAM_API_HASH in .env", file=sys.stderr)
-        sys.exit(1)
 
-    slug = channel_to_slug(channel)
-
-    # Determine output path (JSON only)
+def resolve_output(args: argparse.Namespace, slug: str, output_dir: Path) -> Path:
     if args.output:
-        out_path = args.output if args.output.suffix == ".json" else Path(str(args.output) + ".json")
-    elif args.update:
-        out_path = OUTPUT_DIR / f"{slug}.json"
-    else:
-        from datetime import datetime
-        out_path = OUTPUT_DIR / f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+        p = args.output
+        return p if p.suffix == ".json" else p.with_suffix(".json")
+    if args.update:
+        return output_dir / f"{slug}.json"
+    return output_dir / f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
 
-    existing_messages: list[dict] = []
+
+async def run() -> None:
+    load_dotenv()
+
+    from config import Config
+    from scraper import (
+        ChannelScraper,
+        channel_to_slug,
+        deduplicate,
+        load_messages,
+        max_message_id,
+        save_messages,
+    )
+
+    args = parse_args()
+    setup_logging(args.verbose)
+
+    try:
+        cfg = Config.from_env()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    channel = resolve_channel(args, cfg.default_channel)
+    slug = channel_to_slug(channel)
+    out_path = resolve_output(args, slug, cfg.output_dir)
+
+    existing: list[dict] = []
     min_id = 0
 
     if args.update:
-        existing_messages = load_messages(out_path)
-        min_id = get_max_message_id(existing_messages)
+        existing = load_messages(out_path)
+        min_id = max_message_id(existing)
         if not args.quiet:
-            print(f"Loaded {len(existing_messages)} existing messages. Max id: {min_id}")
-            if min_id > 0:
-                print(f"Fetching new messages (id > {min_id})...")
-            else:
-                print("No existing data. Fetching full history...")
+            print(f"Loaded {len(existing)} existing messages (max id: {min_id})")
 
     if not args.quiet:
-        mode = "incremental update" if args.update else "full scrape"
-        limit_str = f"limit={args.limit}" if args.limit else "all"
-        print(f"Scraping {channel} ({mode}, {limit_str})...")
+        mode = "update" if args.update else "full"
+        limit_s = str(args.limit) if args.limit else "all"
+        print(f"Scraping {channel} ({mode}, {limit_s})...")
 
-    def on_progress(count: int):
-        progress_callback(count, args.quiet)
+    def on_progress(n: int) -> None:
+        if not args.quiet:
+            print(f"\r  {n} messages scraped...", end="", flush=True)
 
-    new_messages, _ = await scrape_channel(
+    scraper = ChannelScraper(cfg)
+    new_messages = await scraper.scrape(
         channel,
         limit=args.limit,
         min_id=min_id,
-        wait_time=5.0,
-        output_path=out_path if not args.update else None,
-        progress_callback=on_progress,
-        save=not args.update,
+        progress=on_progress,
     )
 
     if not args.quiet:
         print()
 
-    if args.update and existing_messages:
-        # Merge and deduplicate
-        combined = existing_messages + new_messages
-        merged = deduplicate_messages(combined)
+    if args.update and existing:
+        merged = deduplicate(existing + new_messages)
         save_messages(merged, out_path)
         if not args.quiet:
-            print(f"Done. Added {len(new_messages)} new, total {len(merged)} messages. Saved to {out_path}")
+            print(f"Done. +{len(new_messages)} new, {len(merged)} total -> {out_path}")
     else:
-        # Fresh run or no existing data
-        merged = deduplicate_messages(new_messages)
+        merged = deduplicate(new_messages)
         save_messages(merged, out_path)
         if not args.quiet:
-            print(f"Done. Saved {len(merged)} messages to {out_path}")
+            print(f"Done. {len(merged)} messages -> {out_path}")
+
+
+def main() -> None:
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
