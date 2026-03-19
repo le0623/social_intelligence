@@ -28,10 +28,22 @@ python main.py --help
 
 Output goes to `output/` by default. With `-u`, uses a stable file (`output/{channel}.json`) so updates merge into the same file.
 
+## Real-time listener
+
+Append new messages as they arrive (no scraping):
+
+```
+python listener.py @channel
+python listener.py @channel -o output/mychannel.json
+```
+
+Run scraper first for history. Listener appends to `output/{channel}.json` by default. Uses the same session as the scraper.
+
 ## Project structure
 
 ```
 config.py     Config dataclass, loads and validates .env
-scraper.py    ChannelScraper class, persistence helpers, dedup
-main.py       CLI entry point (argparse)
+scraper.py    ChannelScraper class, MessageRecord, persistence, dedup
+main.py       CLI scraper (argparse)
+listener.py   Real-time NewMessage hook, appends to JSON
 ```
