@@ -30,6 +30,33 @@ def channel_to_slug(channel: str) -> str:
     return "".join(c for c in channel if c.isalnum() or c in "_-")[:50]
 
 
+def _extract_text(msg) -> str:
+    """Extract text from message, including media captions and webpage content."""
+    text = getattr(msg, "raw_text", None) or getattr(msg, "message", None) or getattr(msg, "text", None)
+    text = (text or "").strip()
+
+    if not text and msg.media:
+        media = msg.media
+        # MessageMediaWebPage: text can be in webpage title/description
+        webpage = getattr(media, "webpage", None)
+        if webpage:
+            parts = []
+            if getattr(webpage, "title", None):
+                parts.append(str(webpage.title))
+            if getattr(webpage, "description", None):
+                parts.append(str(webpage.description))
+            if parts:
+                text = "\n".join(parts)
+        # MessageMediaPoll: question + options
+        if not text and getattr(media, "poll", None):
+            poll = media.poll
+            q = getattr(poll, "question", None) or ""
+            if q and hasattr(q, "text"):
+                text = getattr(q, "text", "") or str(q)
+
+    return text or ""
+
+
 @dataclass
 class MessageRecord:
     id: int
@@ -61,7 +88,7 @@ class MessageRecord:
         return cls(
             id=msg.id,
             date=msg.date.isoformat() if msg.date else None,
-            text=msg.text or "",
+            text=_extract_text(msg),
             sender_id=msg.sender_id,
             sender_username=getattr(sender, "username", None) if sender else None,
             reply_to_msg_id=msg.reply_to.reply_to_msg_id if msg.reply_to else None,

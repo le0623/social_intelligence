@@ -26,7 +26,9 @@ python main.py @channel -v           # debug logging
 python main.py --help
 ```
 
-Output goes to `output/` by default. With `-u`, uses a stable file (`output/{channel}.json`) so updates merge into the same file.
+Output naming:
+- Scraper (full or `-u`): `data/{channel}_all.json`
+- Listener: `data/{channel}_realtime.json`
 
 ## Real-time listener
 
@@ -34,10 +36,11 @@ Append new messages as they arrive (no scraping):
 
 ```
 python listener.py @channel
-python listener.py @channel -o output/mychannel.json
+python listener.py @channel1 @channel2          # multiple channels, one process
+python listener.py @channel -o data/custom.json
 ```
 
-Run scraper first for history. Listener appends to `output/{channel}.json` by default. Uses the same session as the scraper.
+Run scraper first for history. Listener writes to `data/{channel}_realtime.json` by default. Uses the same session as the scraper.
 
 ## Project structure
 

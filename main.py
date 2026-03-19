@@ -5,7 +5,6 @@ import argparse
 import asyncio
 import logging
 import sys
-from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -54,9 +53,7 @@ def resolve_output(args: argparse.Namespace, slug: str, output_dir: Path) -> Pat
     if args.output:
         p = args.output
         return p if p.suffix == ".json" else p.with_suffix(".json")
-    if args.update:
-        return output_dir / f"{slug}.json"
-    return output_dir / f"{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    return output_dir / f"{slug}_all.json"
 
 
 async def run() -> None:

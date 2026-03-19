@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
+from telethon import utils as tg_utils
 
 load_dotenv()
 
@@ -18,8 +19,12 @@ def parse_args() -> argparse.Namespace:
         description="Listen for new messages and append to JSON.",
         epilog="Run scraper first for history. Listener appends new messages in real time.",
     )
-    p.add_argument("channel", nargs="?", help="@username or t.me link")
-    p.add_argument("-o", "--output", type=Path, default=None, help="Output JSON path")
+    p.add_argument(
+        "channels",
+        nargs="*",
+        help="@username or t.me link (one or more)",
+    )
+    p.add_argument("-o", "--output", type=Path, default=None, help="Output path (single channel only)")
     p.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
     return p.parse_args()
 
@@ -45,17 +50,22 @@ async def run() -> None:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    channel = (args.channel or cfg.default_channel or "").strip()
-    if not channel:
-        channel = input("Enter channel (e.g. @channelname): ").strip()
-    if not channel:
+    channels = [c.strip() for c in args.channels if c.strip()]
+    if not channels and cfg.default_channel:
+        channels = [cfg.default_channel.strip()]
+    if not channels:
+        channels = [input("Enter channel (e.g. @channelname): ").strip()]
+    if not channels or not any(channels):
         print("Error: no channel provided.", file=sys.stderr)
         sys.exit(1)
 
-    slug = channel_to_slug(channel)
-    out_path = args.output or cfg.output_dir / f"{slug}.json"
-    if out_path.suffix != ".json":
-        out_path = out_path.with_suffix(".json")
+    single_output = len(channels) == 1 and args.output
+    if single_output:
+        out_path = args.output if args.output.suffix == ".json" else args.output.with_suffix(".json")
+        channel_map = None
+    else:
+        out_path = None
+        channel_map = {}
 
     client = TelegramClient(
         cfg.session_name,
@@ -66,21 +76,34 @@ async def run() -> None:
 
     async def on_new_message(event: events.NewMessage.Event) -> None:
         msg = event.message
+        if channel_map is not None:
+            path = channel_map.get(event.chat_id)
+            if not path:
+                return
+        else:
+            path = out_path
+
         record = await MessageRecord.from_telethon(msg)
         data = record.to_dict()
-        existing = load_messages(out_path)
+        existing = load_messages(path)
         merged = deduplicate(existing + [data])
-        save_messages(merged, out_path)
-        logger.info("Appended msg %d (%d total)", msg.id, len(merged))
+        save_messages(merged, path)
+        logger.info("[%s] msg %d (%d total)", path.stem, msg.id, len(merged))
 
-    client.add_event_handler(
-        on_new_message,
-        events.NewMessage(chats=[channel]),
-    )
-
-    print(f"Listening to {channel} -> {out_path}")
-    print("Ctrl+C to stop")
     async with client:
+        if channel_map is not None:
+            print("Listening:")
+            for ch in channels:
+                entity = await client.get_entity(ch)
+                peer_id = tg_utils.get_peer_id(entity)
+                path = cfg.output_dir / f"{channel_to_slug(ch)}_realtime.json"
+                channel_map[peer_id] = path
+                print(f"  {ch} -> {path}")
+        else:
+            print(f"Listening to {channels[0]} -> {out_path}")
+
+        client.add_event_handler(on_new_message, events.NewMessage(chats=channels))
+        print("Ctrl+C to stop")
         await client.run_until_disconnected()
 
 

@@ -19,10 +19,8 @@ build/
 .env
 .env.*
 
-# Output and artifacts
-output/
-*.csv
-*.json
+
+
 
 # VS Code, PyCharm etc.
 .vscode/

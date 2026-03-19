@@ -11,7 +11,7 @@ class Config:
     api_hash: str
     session_name: str = "scraper"
     default_channel: str = ""
-    output_dir: Path = field(default_factory=lambda: Path("output"))
+    output_dir: Path = field(default_factory=lambda: Path("data"))
     wait_time: float = 5.0
     flood_sleep_threshold: float = 300.0
     max_flood_retries: int = 10
@@ -34,5 +34,5 @@ class Config:
             api_hash=api_hash,
             session_name=os.getenv("TELEGRAM_SESSION", "scraper"),
             default_channel=os.getenv("TELEGRAM_CHANNEL", ""),
-            output_dir=Path(os.getenv("OUTPUT_DIR", "output")),
+            output_dir=Path(os.getenv("OUTPUT_DIR", "data")),
         )
