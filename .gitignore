@@ -18,6 +18,10 @@ build/
 # Environments
 .env
 .env.*
+.data/
+*.sqlite3
+*.session
+*.session-journal
 
 
 
@@ -32,4 +36,3 @@ Thumbs.db
 
 # Log files
 *.log
-scraper.session
