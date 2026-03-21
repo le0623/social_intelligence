@@ -1,118 +1,242 @@
-# Social Intelligence Unified Design
+# Social Intelligence Spec
 
-## Goal
+## Purpose
 
-Build one repo on `main` with two clean layers:
+This repository is the platform data layer for social intelligence work.
 
-1. Platform data layer
-   - Collect Telegram, Discord, and Twitter/X messages
-   - Support both historical backfill and real-time ingestion
-   - Normalize all messages into one shared schema
-   - Expose a CLI for ingestion and maintenance jobs
-   - Expose a CLI and internal tools to query existing stored data
+It should become the single place that:
 
-2. Reporting layer
-   - Read normalized daily data only
-   - Generate daily reports, summaries, exports, and alerts
-   - Never call platform APIs directly
+1. Collects platform data from Telegram, Discord, and Twitter/X
+2. Exposes hooks and listeners for new messages
+3. Stores archive data in a stable, queryable form
+4. Exposes CLI and tool interfaces so other layers can consume this repo without calling platform APIs directly
+5. Feeds a separate reporting layer that generates daily summaries, alerts, and analysis
 
-## Scope
+This repo is not the reporting layer itself. It is the data and integration layer that reporting jobs should build on top of.
 
-This is not a general-purpose agent platform.
+## Main Requirement
 
-This system should do four things well:
+The target architecture is:
 
-1. Ingest messages from multiple social platforms
-2. Normalize and persist them safely
-3. Serve stored data through a stable query interface
-4. Produce repeatable daily intelligence reports
+1. Layer 1: platform data
+2. Layer 2: reports and intelligence
 
-## Non-Goals
+Layer 1 must do both:
 
-- No direct LLM calls inside scrapers
-- No platform-specific parsing inside reports
-- No mixing ad hoc scripts across branches
-- No secrets in repo
+- write-side ingestion
+- read-side query access over stored data
 
-## Repository Layout
+Layer 2 must only consume:
+
+- normalized data
+- archive/query interfaces
+- daily aggregate/query interfaces
+
+Layer 2 must not talk directly to Telegram, Discord, or Twitter/X APIs.
+
+## What This Repo Must Provide
+
+### Platform ingestion
+
+For each platform:
+
+- backfill history
+- incremental sync
+- real-time listener, stream, or webhook handling
+- normalized event/message output
+- checkpointing and resume support
+
+### Stored data access
+
+For already-ingested data:
+
+- last day messages
+- messages by source
+- messages by platform
+- messages by keyword/date range
+- archive target listing
+- daily summary inputs
+
+### Stable interface
+
+This repo must expose a stable interface for downstream use via:
+
+- CLI commands
+- Python package modules
+- later, optional service endpoints if needed
+
+The CLI is part of the product contract, not just an operator convenience.
+
+## Current Repository Shape
+
+Current implementation lives here:
 
 ```text
 social_intelligence/
-  src/
+  cli.py
+  main.py
+  listener.py
+  SPEC.md
+  src/social_intelligence/
+    common/
+      paths.py
+      settings.py
     connectors/
       telegram/
+        config.py
+        scraper.py
+        main.py
+        listener.py
       discord/
+        scraper.py
       twitter/
-    pipeline/
-      schemas/
-      storage/
-      ingest/
-      jobs/
-      cli/
+        __init__.py
+    data/
+      archive.py
     reports/
-      daily/
-      weekly/
-      templates/
-      alerting/
+      __init__.py
+      README.md
+    cli.py
   data/
-    raw/
-    normalized/
-    reports/
-  tests/
-  docs/
+  .data/
 ```
 
-## Architecture
+Meaning of the main areas:
 
-### Layer 1: Platform Data
+- `src/social_intelligence/connectors/telegram/`
+  Telegram scraping and listener logic
+- `src/social_intelligence/connectors/discord/`
+  Discord archive collection logic
+- `src/social_intelligence/connectors/twitter/`
+  reserved placeholder for the Twitter/X connector
+- `src/social_intelligence/data/`
+  storage implementations, currently Discord archive storage
+- `src/social_intelligence/common/`
+  shared path and settings resolution
+- `src/social_intelligence/cli.py`
+  unified CLI entrypoint for the repo
+- `data/`
+  checked-in sample data and report artifacts only
+- `.data/`
+  runtime-only local state, databases, exports, browser profiles, and resume files
 
-This layer is both:
+## Current CLI Contract
 
-- write-side infrastructure for collection
-- read-side infrastructure for querying stored data
+Current entrypoints:
 
-Responsibilities:
+- `python cli.py ...`
+- `PYTHONPATH=src python -m social_intelligence.cli ...`
+- legacy compatibility:
+  - `python main.py ...`
+  - `python listener.py ...`
 
-- Call platform APIs
-- Backfill history
-- Receive real-time events
-- Save raw payloads
-- Normalize into a canonical message schema
-- Upsert normalized messages
-- Maintain checkpoints
-- Expose query access to normalized messages
-- Expose query access to daily aggregates
+### Current implemented commands
 
-Each connector must implement the same contract:
+Telegram:
+
+- `python cli.py telegram scrape ...`
+- `python cli.py telegram listen ...`
+
+Discord:
+
+- `python cli.py discord archive-channel ...`
+- `python cli.py discord archive-subnets ...`
+- `python cli.py discord targets`
+- `python cli.py discord messages --target-id N`
+- `python cli.py discord subnet-summary ...`
+
+### CLI behavior requirements
+
+The CLI must be usable by:
+
+- humans
+- cron jobs
+- PM2/systemd jobs
+- a separate reporting layer
+- future tool wrappers
+
+That means:
+
+- machine-readable output should default to JSON where practical
+- exit codes must be meaningful
+- commands should be deterministic and scriptable
+- commands should not require interactive prompts except where login/bootstrap is unavoidable
+
+## Required Future CLI Contract
+
+The repo should converge toward one stable CLI namespace, for example:
+
+- `si ingest telegram backfill --source @channel --since 2026-03-01`
+- `si ingest telegram listen --source @channel`
+- `si ingest discord backfill --source guild/channel`
+- `si ingest discord listen --source guild/channel`
+- `si ingest twitter backfill --source username --since 2026-03-01`
+- `si ingest twitter webhook-server`
+- `si query messages --last 1d`
+- `si query messages --platform telegram --source @channel --since 2026-03-20T00:00:00Z`
+- `si query messages --platform discord --source guild/channel --contains "bittensor"`
+- `si query messages --platform twitter --source username --limit 100`
+- `si query targets --platform discord`
+- `si query summary --date 2026-03-20`
+- `si report daily --date 2026-03-20`
+
+The current `python cli.py ...` layout is acceptable during transition, but the command surface should evolve toward this contract.
+
+## Hook and Listener Integration Contract
+
+This repo must make it easy to connect platform events to storage and downstream processing.
+
+For each platform connector, define three stages:
+
+1. Collector
+   - receives data from backfill, listener, stream, or webhook
+
+2. Normalizer
+   - converts platform-native payloads to the canonical schema
+
+3. Sink
+   - persists raw payloads
+   - persists normalized records
+   - emits checkpoints
+
+The contract should look like this:
 
 - `backfill(source, since, until, limit)`
 - `listen(source, handler)`
+- `handle_webhook(payload)` where relevant
 - `normalize(raw_event)`
-- `load_checkpoint(source)`
+- `store_raw(raw_event)`
+- `store_normalized(record)`
 - `save_checkpoint(source, state)`
+- `load_checkpoint(source)`
 
-The platform data layer must also expose query functions over stored data:
+### Hook wiring rule
 
-- `get_messages(filters)`
-- `get_message_by_id(platform, source_id, message_id)`
-- `get_daily_messages(source, date)`
-- `get_daily_summary(source, date)`
-- `get_sources()`
+Hooks must plug into storage through a stable handler boundary.
 
-### Layer 2: Reports
+Meaning:
 
-Responsibilities:
+- platform-specific listeners must not write ad hoc files directly unless that is the current transitional implementation
+- long term, listeners should call a shared sink or ingestion service
+- downstream jobs should not care whether a message came from backfill, polling, or real-time hooks
 
-- Read normalized data
-- Read daily aggregates
-- Generate deterministic outputs for a given date
-- Produce JSON and Markdown artifacts
+### Downstream usage rule
 
-Reports must not call Telegram, Discord, or Twitter APIs.
+Anything outside this repo should consume:
+
+- CLI query commands
+- normalized tables
+- archive exports
+
+and should not consume:
+
+- Telethon objects
+- Discord page DOM structures
+- raw webhook payload shapes
 
 ## Canonical Message Schema
 
-Every platform must normalize into one structure:
+Every platform must normalize into one shared structure:
 
 ```json
 {
@@ -140,11 +264,19 @@ Dedup key:
 
 - `platform + source_id + message_id`
 
-## Storage
+## Storage Contract
 
-Use Postgres as the primary store.
+Storage must preserve both:
 
-Minimum tables:
+- raw platform payloads for replay/debugging
+- normalized records for querying and reports
+
+Recommended target state:
+
+- Postgres as the main normalized/query store
+- optional local files/SQLite during transition
+
+Minimum logical tables:
 
 - `sources`
 - `ingest_runs`
@@ -154,202 +286,122 @@ Minimum tables:
 - `daily_message_facts`
 - `daily_reports`
 
-Raw payloads must be preserved for replay and debugging.
+### Current transitional storage
 
-Normalized records must be queryable without parsing raw JSON.
+Today the repo uses:
 
-Minimum query patterns the schema must support efficiently:
+- Telegram: JSON archives
+- Discord: SQLite archive store in `src/social_intelligence/data/archive.py`
+
+This is acceptable for now, but new work should move toward a shared normalized storage model.
+
+## Query Contract
+
+The data layer must support these query patterns efficiently:
 
 - last 24h messages across all platforms
 - messages for one source over a date range
 - messages containing a keyword or phrase
+- list of archive targets for a platform
 - daily counts by platform and source
 - top links and domains for a date
 - top authors for a date
 
-## CLI
+Required data-layer query functions:
 
-Provide one CLI entrypoint, for example `si`.
+- `get_messages(filters)`
+- `get_message_by_id(platform, source_id, message_id)`
+- `get_daily_messages(source, date)`
+- `get_daily_summary(source, date)`
+- `get_sources()`
 
-Required commands:
+## Layer Boundary for Reports
 
-- `si ingest telegram backfill --source @channel --since 2026-03-01`
-- `si ingest telegram listen --source @channel`
-- `si ingest discord backfill --source guild/channel`
-- `si ingest discord listen --source guild/channel`
-- `si ingest twitter backfill --source username --since 2026-03-01`
-- `si ingest twitter webhook-server`
-- `si normalize run --date 2026-03-20`
-- `si report daily --date 2026-03-20`
+The reporting layer must be able to do things like:
 
-Required query commands:
+- fetch last day of messages
+- fetch messages for a source on a date
+- fetch top links/domains for a date
+- fetch prior baseline for anomaly comparison
 
-- `si query messages --last 1d`
-- `si query messages --platform telegram --source @channel --since 2026-03-20T00:00:00Z`
-- `si query messages --platform discord --source guild/channel --contains "bittensor"`
-- `si query messages --platform twitter --source username --limit 100`
-- `si query summary --date 2026-03-20`
-- `si query sources`
+Example boundary:
 
-The CLI is not just an operator tool. It is the stable interface that a second layer, scheduled jobs, and downstream tools should call.
+- Layer 1:
+  `si query messages --source @foo --last 1d`
+- Layer 2:
+  `si report daily --date 2026-03-20`
+
+Reports may call the CLI or Python interfaces from this repo, but they must not reach out to platform APIs directly.
 
 ## Platform Notes
 
 ### Telegram
 
-- Reuse current Telethon scraping and listener logic
-- Move it into `src/connectors/telegram/`
-- Support full backfill and incremental updates
+Current:
 
-### Twitter/X
+- Telethon history scraping
+- incremental update mode
+- real-time listener
+- JSON archive outputs
 
-- Reuse the current `tweets` branch only as connector logic
-- Put provider-specific logic behind a connector interface
-- Do not expose provider assumptions to the report layer
-- Webhook authentication must be enabled by default
+Required evolution:
+
+- move toward normalized storage
+- add stable query interface over stored Telegram data
+- keep legacy entrypoints working during transition
 
 ### Discord
 
-- Implement both history retrieval and live ingestion
-- Normalize messages into the same message schema
+Current:
 
-## Daily Processing
+- Playwright-based archive collection
+- SQLite archive target/message store
+- subnet archive workflows
+- archive target and message query commands
 
-Scheduled daily jobs should compute:
+Required evolution:
 
-- message counts by platform and source
-- active authors
-- top links and domains
-- keyword/entity frequencies
-- reply activity
-- spike or anomaly signals against recent baseline
+- add normalized message output
+- add real-time Discord listener path
+- keep archive and query tooling under the unified CLI
 
-These facts should feed the report layer.
+### Twitter/X
 
-These facts should also be queryable directly without regenerating a report.
+Current:
 
-## Daily Report Output
+- placeholder package path only
 
-Required sections:
+Required evolution:
 
-1. Top conversations
-2. Top links and domains
-3. Notable mentions and entities
-4. Cross-platform topics
-5. Unusual spikes or anomalies
-6. Important new messages from the day
-
-Output formats:
-
-- JSON
-- Markdown
-
-Optional later:
-
-- HTML
-- email/slack/telegram delivery
-
-## Tooling Contract Between Layers
-
-Layer 2 must not call platform APIs directly.
-
-Layer 2 may only access:
-
-- normalized message tables
-- daily aggregate tables
-- stable query commands or interfaces exposed by layer 1
-
-This means report jobs should be able to do things like:
-
-- fetch last day of messages
-- fetch all messages for a source on a date
-- fetch top links and domains for a date
-- fetch prior baseline for anomaly comparison
-
-Example boundary:
-
-- Layer 1 command: `si query messages --source @foo --last 1d`
-- Layer 2 command: `si report daily --date 2026-03-20`
-
-Layer 2 can call layer 1 query tooling, but it must not know whether data originally came from Telegram, Discord, or Twitter-specific APIs.
-
-## Operations
-
-Run two job classes:
-
-Long-running:
-
-- Telegram listener
-- Discord listener
-- Twitter webhook receiver
-
-Scheduled:
-
-- backfill catch-up jobs
-- normalization jobs
-- daily aggregation jobs
-- daily report generation
-- health checks
+- add backfill connector
+- add webhook or stream listener
+- put provider-specific logic behind a connector boundary
+- default-secure webhook verification
 
 ## Security Requirements
 
-- Remove committed secrets from repo history-facing files
-- Use env or secret manager only
-- Ignore all session/auth files in git
-- Preserve audit logs for ingest runs
-- Validate webhook signatures or API keys by default
-- Separate raw data retention policy from report retention policy
+- no committed secrets
+- use env or secret manager only
+- ignore all auth/session/browser runtime files in git
+- preserve auditability for ingest runs
+- validate webhook signatures or API keys by default
+- keep runtime data in `.data/`, not in tracked source paths
 
-## Delivery Plan
+## Implementation Priorities
 
-### Phase 1: Foundation
+1. Keep this repo as the single `main` branch source of truth
+2. Keep CLI interfaces stable while restructuring internals
+3. Add Twitter/X under `src/social_intelligence/connectors/twitter/`
+4. Add normalized shared storage
+5. Add query commands over existing stored data
+6. Add reporting layer modules on top of the data layer
 
-- Merge branch intent into `main`
-- Pick one runtime stack
-- Create folder structure
-- Add canonical schema
-- Add Postgres schema and migrations
-- Add shared CLI skeleton
+## Definition of Done for This Repo
 
-### Phase 2: Connector Refactor
+This repo is in the right shape when:
 
-- Refactor Telegram into connector form
-- Refactor Twitter into connector form
-- Add raw and normalized persistence
-- Add checkpointing
-
-### Phase 3: Discord
-
-- Implement Discord backfill
-- Implement Discord live ingestion
-- Normalize to shared schema
-
-### Phase 4: Reporting
-
-- Build daily aggregation jobs
-- Build report generator
-- Emit JSON and Markdown daily outputs
-
-### Phase 5: Intelligence Features
-
-- keyword extraction
-- entity extraction
-- topic grouping
-- anomaly detection
-- alerting
-
-## Recommendation
-
-Do not send the earlier long-form brainstorm directly to devs.
-
-Send this spec instead, then break it into tickets:
-
-- storage and schema
-- unified CLI
-- Telegram connector
-- Twitter connector
-- Discord connector
-- query tooling over stored data
-- daily aggregation
-- daily report generation
-- security hardening
+- Telegram, Discord, and Twitter/X all live under `src/social_intelligence/connectors/`
+- backfill and hook/listener paths exist for each platform
+- stored data is queryable through stable CLI commands
+- downstream reporting jobs can consume this repo without direct platform API access
+- the CLI and package layout clearly show developers where to add new connectors, storage, and reports
