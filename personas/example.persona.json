@@ -1,0 +1,62 @@
+{
+  "persona_id": "autoppia",
+  "canonical_name": "Autoppia",
+  "aliases": [
+    "AutoppiaAI",
+    "Autoppia SN36"
+  ],
+  "labels": [
+    {
+      "key": "entity_type",
+      "value": "organization"
+    },
+    {
+      "key": "ecosystem",
+      "value": "bittensor"
+    }
+  ],
+  "accounts": [
+    {
+      "platform": "twitter",
+      "username": "AutoppiaAI",
+      "display_name": "Autoppia",
+      "user_id": "",
+      "tags": [
+        "official",
+        "brand"
+      ],
+      "metadata": {
+        "priority": "high"
+      }
+    },
+    {
+      "platform": "telegram",
+      "username": "autoppia_updates",
+      "display_name": "Autoppia Updates",
+      "user_id": "",
+      "tags": [
+        "official",
+        "channel"
+      ],
+      "metadata": {}
+    },
+    {
+      "platform": "discord",
+      "username": "Autoppia",
+      "display_name": "Autoppia",
+      "user_id": "",
+      "server_name": "Bittensor",
+      "channel_names": [
+        "general",
+        "subnet-36"
+      ],
+      "tags": [
+        "official"
+      ],
+      "metadata": {}
+    }
+  ],
+  "metadata": {
+    "description": "Primary Autoppia cross-platform persona record."
+  }
+}

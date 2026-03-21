@@ -22,8 +22,10 @@ social_intelligence/
       twitter/                  reserved for Twitter/X connector
     data/
       archive.py                Discord archive SQLite store
+    personas/                   persona registry models and loaders
     cli.py                      unified CLI entrypoint
   data/                         checked-in sample data and report outputs
+  personas/                     persona definitions and schema
   .data/                        runtime-only databases, browser profiles, exports
   SPEC.md                       architecture and delivery spec
 ```
@@ -105,6 +107,7 @@ They remain for compatibility while the codebase transitions to the package layo
 ## Data Conventions
 
 - `data/` holds checked-in sample outputs and report artifacts
+- `personas/` holds one JSON file per persona, not one file per platform entity
 - `.data/discord/` holds runtime-only Discord archive state:
   - SQLite archive database
   - Playwright browser profile
@@ -113,11 +116,30 @@ They remain for compatibility while the codebase transitions to the package layo
 
 Runtime data should not be committed.
 
+## Persona Registry
+
+Use persona records as the cross-platform identity layer.
+
+Meaning:
+
+- one persona can have Telegram, Discord, and Twitter/X accounts
+- persona files should live in `personas/`
+- reports and tooling should link messages to personas where possible
+- raw platform identity should still be preserved in archive and normalized records
+
+Files added for this:
+
+- `personas/example.persona.json`
+- `personas/persona.schema.json`
+- `personas/README.md`
+- `src/social_intelligence/personas/models.py`
+
 ## Developer Guidance
 
 - New connector work belongs under `src/social_intelligence/connectors/`
 - Shared schemas and storage belong under `src/social_intelligence/data/`
 - Shared configuration belongs under `src/social_intelligence/common/`
+- Persona linking and registry logic belongs under `src/social_intelligence/personas/`
 - Reporting code should be added later under `src/social_intelligence/reports/`
 
 Architecture direction is documented in [SPEC.md](SPEC.md).
